@@ -13,6 +13,7 @@ add_executable(ac04_tests
     test_guest_memory.cpp
     test_input.cpp
     test_iso9660.cpp
+    test_launcher.cpp
     test_output_layout.cpp
     test_ultrawide.cpp
     test_port_menu.cpp

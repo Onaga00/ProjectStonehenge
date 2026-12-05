@@ -64,6 +64,7 @@ add_library(ac04_platform STATIC
     platform/controls_file.cpp
     platform/debug/overlay.cpp
     platform/input.cpp
+    platform/launcher.cpp
     platform/window.cpp
     platform/render/gs/gs_vulkan.cpp
     platform/render/gs/gs_antialias.cpp

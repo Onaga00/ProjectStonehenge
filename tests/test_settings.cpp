@@ -339,6 +339,66 @@ TEST_CASE("settings: change notification per section") {
     CHECK(audio_calls == 1);
 }
 
+TEST_CASE("settings: launcher and monitor (port-features.md §11.4)") {
+    SettingsStore store;
+    std::vector<std::string> warnings;
+    // Defaults: launcher at every start, the primary display. Older files without the keys stay valid.
+    CHECK(store.LoadFromText(R"({"version":2,"presentation":{"filter":"smooth"}})", warnings));
+    CHECK(warnings.empty());
+    CHECK(store.Get().launcher.show_at_startup);
+    CHECK(store.Get().presentation.monitor.empty());
+
+    CHECK(store.LoadFromText(R"({"presentation":{"monitor":"DELL U2723QE"},"launcher":{"show_at_startup":false}})",
+                             warnings));
+    CHECK(warnings.empty());
+    CHECK_FALSE(store.Get().launcher.show_at_startup);
+    CHECK(store.Get().presentation.monitor == "DELL U2723QE");
+    const auto text = nlohmann::json::parse(store.ToText());
+    CHECK(text["launcher"]["show_at_startup"] == false);
+    CHECK(text["presentation"]["monitor"] == "DELL U2723QE");
+
+    for (const char* bad : {R"({"launcher":{"show_at_startup":"no"}})", R"({"launcher":{"skip":true}})",
+                            R"({"presentation":{"monitor":2}})"}) {
+        SettingsStore other;
+        std::vector<std::string> w;
+        CAPTURE(bad);
+        CHECK_FALSE(other.LoadFromText(bad, w));
+        CHECK(w.size() == 1);
+    }
+
+    int launcher_calls = 0, presentation_calls = 0;
+    store.Subscribe(SettingsSection::Launcher, [&](const Settings&) { ++launcher_calls; });
+    store.Subscribe(SettingsSection::Presentation, [&](const Settings&) { ++presentation_calls; });
+    Settings next = store.Get();
+    next.launcher.show_at_startup = true;
+    store.Replace(next);
+    CHECK(launcher_calls == 1);
+    CHECK(presentation_calls == 0);
+    next.presentation.monitor.clear();
+    store.Replace(next);
+    CHECK(launcher_calls == 1);
+    CHECK(presentation_calls == 1);
+}
+
+TEST_CASE("settings: the monitor is read before the defaults") {
+    const auto file = std::filesystem::temp_directory_path() / "ac04_test_monitor.json";
+    const auto write = [&](const char* text) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << text;
+    };
+    write(R"({"version":2,"presentation":{"monitor":"LG HDR 4K","filter":"smooth"}})");
+    CHECK(ReadMonitorSetting(file) == "LG HDR 4K");
+    // A file the full load would reject still gives its monitor; anything unreadable gives none.
+    write(R"({"presentation":{"monitor":"LG HDR 4K","frame_cap":"fast"}})");
+    CHECK(ReadMonitorSetting(file) == "LG HDR 4K");
+    write(R"({"presentation":{"monitor":7}})");
+    CHECK(ReadMonitorSetting(file).empty());
+    write("{ not json");
+    CHECK(ReadMonitorSetting(file).empty());
+    std::filesystem::remove(file);
+    CHECK(ReadMonitorSetting(file).empty());
+}
+
 TEST_CASE("settings: frame caps") {
     CHECK(IsValidFrameCap(60));
     CHECK(IsValidFrameCap(120));
