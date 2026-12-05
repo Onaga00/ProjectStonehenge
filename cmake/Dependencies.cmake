@@ -61,7 +61,7 @@ FetchContent_Declare(doctest
     URL_HASH SHA256=174ebc4e769928959614789c5b4e9c3d0a0f81a62bb608756b127bfebfb21331
     SOURCE_SUBDIR cmake-not-used)
 
-# --- Dear ImGui (MIT): debug overlay only (docs/port/port-features.md §8), compiled by us --------
+# --- Dear ImGui (MIT): debug overlay and launcher (docs/port/port-features.md §8, §11), compiled by us
 FetchContent_Declare(imgui
     URL      https://github.com/ocornut/imgui/archive/refs/tags/v1.92.9b.tar.gz
     URL_HASH SHA256=21d8a0a565e85dce943e375db00812c2f3f0ab21f3f0f7964e364a63422d7f99

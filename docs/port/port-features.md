@@ -10,7 +10,7 @@ The debug overlay (formerly `debug-overlay.md`, "Proposal: debug overlay") is se
 
 | Data | Place | User |
 |---|---|---|
-| Port settings (presentation, Modern control types, audio, paths, debug) | `%LOCALAPPDATA%\ProjectStonehenge\settings.json` (or `--user-data`) | the port (`src/platform/settings.*`) |
+| Port settings (presentation, Modern control types, audio, paths, debug, launcher) | `%LOCALAPPDATA%\ProjectStonehenge\settings.json` (or `--user-data`) | the port (`src/platform/settings.*`) |
 | Key, mouse and gamepad bindings (2026-10-31; before: `settings.json` `input.bindings`) | `%LOCALAPPDATA%\ProjectStonehenge\controls.ini` (below, "Controls file") | the player; the port writes it only when it is missing (`src/platform/controls_file.*`) |
 | The game's own options: brightness, screen ratio, screen position, captions, HUD unit, interlude, both players' control type, reverse, vibration and pilot view | the game's save data on the memory card (`saves\`, the campaign block 0x002A0318, 0x12C0 bytes, which includes the option bytes 0x002A15CC and the controller words 0x002A15D0), written by the game's SAVE page | the game |
 
@@ -28,7 +28,7 @@ Checked end to end 2026-10-20 (`validation.md` §2m, ST-3): CONTROLLER SETUP cha
 
 ### Defaults on the start display (User request 2026-10-20)
 
-The port reads the desktop mode of the primary display (where the window opens) at start (`DisplayInfo`, logged as `display: WxH, N Hz`). `DefaultSettings(display)`:
+The port reads the desktop mode of its start display at start: the monitor named by `presentation.monitor` when it is connected, otherwise the primary display (§11.4) (`DisplayInfo`, logged as `display: WxH, N Hz`). `DefaultSettings(display)`:
 - **Fullscreen** (borderless, the size of the desktop).
 - **V-sync on** (since 2026-10-22, User request; before: only at 60 or 120 Hz). With a refresh rate other than 60 or 120 Hz the frame cap, which applies when v-sync is turned off, is the highest one at or below it (144 Hz → 144, 165 Hz → 144, 240 Hz → 240, 75 Hz → 60
 - **FXAA** and the **internal resolution closest to the display** (since 2026-10-22, User request): N with 448 × N lines closest to the display height, 1–8 (720p and 1080p 2×, 1440p 3×, 4K 5×, unknown 1×; `DefaultInternalScale`). Validation runs (development builds: pad script, input log, PCSX2 recording, `--memcard`, `--no-memcard`) keep 1× and no anti-aliasing so their screenshots compare with the baselines; the startup log names the default scale.
@@ -54,12 +54,14 @@ The GRAPHICS page's DEFAULT button sets these values too.
 | `presentation.ultrawide` | `true`, `false`: during flight, expand 16:9 to the actual window aspect when wider than 16:9; undistorted HUD and pause menus, normal-aspect frontend menus and movies (§2); GRAPHICS page ULTRAWIDE row (§3) | `true` |
 | `presentation.ultrawide_4x3_fov` | `true`, `false`: ultrawide keeps the 4:3 mode's vertical field of view and camera distances in every flight view, replays and in-engine sequences (`true`), or widens the game's own 16:9 views (`false`); GRAPHICS page ULTRAWIDE row (§3) | `true` |
 | `presentation.default_screen_ratio` | `monitor` (the game's SCREEN RATIO starts at 16:9 on a monitor wider than 4:3, §2), `game` (the PS2 default, 4:3) | `monitor` |
+| `presentation.monitor` | the monitor the window opens on and the defaults follow: a display name as SDL reports it, or empty for the primary display; a monitor that is not connected falls back to the primary display and keeps the value; ignored in validation runs (§11.4) | empty |
 | `paths.iso` | disc image path | empty |
 | `audio.on_focus_loss` | `keep_playing`, `mute` | `keep_playing` |
 | `input.modern_controls` | `[player 1, player 2]`, `true` / `false`: the Modern variant of the game's CONTROL TYPE (L1 / L2 and R1 / R2 swapped; set on CONTROLLER SETUP, §4) | `[true, true]` |
 | `debug.overlay_enabled` | `true`, `false` | `true` in development builds, `false` in release |
 | `debug.overlay_toggle` | a typed character, or `key:<SDL key name>` | `\` |
 | `debug.fps_overlay` | `true`, `false`: the frame-rate overlay (§7) | `false` |
+| `launcher.show_at_startup` | `true`, `false`: the launcher at every start, or only when the disc image check fails (§11.3) | `true` |
 
 ### Controls file (`controls.ini`, 2026-10-31, User request)
 
@@ -402,3 +404,74 @@ The save, load and format messages are reworded just enough for a computer (User
 - Done in guest memory right after a page's messages are indexed: a message that gets shorter is changed in place, a longer one is written into the port menu area (§5, slots 22-31) and its message table entry points there; the disc data is not changed. Messages use the game's glyph codes (`../subsystems/sound.md` "Text engine").
 - Not changed: the hard disk drive texts ("(for PlayStation 2)", "Do not turn power off"), unreachable in the release.
 - Not applied in validation runs, the rule of §9 (the startup log line "QUIT GAME in the main menu and save texts for a computer: on / off").
+
+## 11. Launcher (proposed 2026-12-04)
+
+Status: **built, proposed for the port baseline** (Pending row in `../decisions/port-baseline.md`; the User's decision). Drawn with Dear ImGui, already a dependency (§8.3).
+
+### 11.1 What it replaces
+
+Today the port has no launcher. `PrepareDisc` (`src/main.cpp`) checks the image from `paths.iso` (quick check, then the SHA-1 on a worker thread with the percentage in the window title). Only when a check fails does the player see anything: a native message box (`ShowChoiceBox`, `SDL_ShowMessageBox`) with "Select ISO..." and "Quit", then the system file picker (`ChooseFile`, `SDL_ShowOpenFileDialog`). The loop around it in `main` saves the chosen path to `settings.json` and checks again.
+
+The launcher replaces the message box and the title-bar percentage with one window. It is a category 2 feature (presentation only): it runs before the game thread starts and before the guest executable is loaded, so it cannot touch game state.
+
+### 11.2 Layout
+
+One ImGui window filling the port's own window, square style of §8.2, drawn by the renderer's output pass as the debug overlay is (no game image behind it). Top to bottom:
+
+| Part | Contents |
+|---|---|
+| Disc image | path of `paths.iso`, the volume and the executable name (`SLUS_201.52`) once found; **Browse** (the existing `ChooseFile`). Status line: Verified (with "cached" when the SHA-1 came from `iso_cache.json`), Not found, Not a disc image, Wrong image, Checksum mismatch; the explanation and steps are the existing `DescribeIsoProblem` text, so the wording stays the same as today's message box. While the SHA-1 runs: a progress bar and **Cancel** |
+| Display | three choices: **monitor** (new, §11.4), **window mode** (`presentation.window_mode`), **internal scale** (`presentation.internal_scale`, the 448 × N line count shown next to each factor). The same values as the GRAPHICS page (§3), not a second copy. A note says that the other options are on SCREEN SETTINGS › GRAPHICS |
+| Folders | buttons that open, in the system file browser, the `saves\` folder, `controls.ini` and the last session log (paths from `src/platform/paths.*`; nothing new stored) |
+| Bottom row | checkbox **Skip this window next time** (`launcher.show_at_startup`), **Quit**, **Play** |
+
+**Play** starts the game only when the image passed both checks (or under `--allow-unverified-iso`, as before); it is never disabled. Pressed while the check still runs, the game starts as soon as the check passes ("The game starts when the check is done."); pressed after a failed check, the problem's headline flashes for 1.5 s. Play has the default keyboard and pad focus (Enter, Space or the pad's A button press it), Escape quits (unless a list is open), closing the window quits. Pad navigation through ImGui's gamepad mode, so a player with only a controller can start the game.
+
+The problem text is `DescribeIsoProblem` with "Browse" as the button name; the step that points at the `--iso` command line is left out (it belongs to the message box). The monitor and the window mode apply at once (the window moves to the chosen monitor; a fullscreen window fills it); the internal scale applies when the game starts, as the launcher has no game image to scale. The internal-scale list marks the factor suggested for the window's monitor (the §1 rule).
+
+### 11.3 When it appears
+
+| Situation | Launcher |
+|---|---|
+| `launcher.show_at_startup` true (default) | shown; the quick check starts at once, the SHA-1 too (from the cache when the file is unchanged) |
+| `launcher.show_at_startup` false, disc passes both checks | not shown: the game starts as it does today |
+| `launcher.show_at_startup` false, a check fails | shown, with the problem (replaces today's message box) |
+| Shift held while the port starts | shown, whatever the setting |
+| `--iso <path>` on the command line | not shown; a failed check gives today's error message box and exit |
+| Validation runs (development builds: pad script, input log, PCSX2 recording, `--memcard`, `--no-memcard`) | never shown; same behaviour as `--iso` |
+
+A disc image chosen with Browse is saved to `settings.json` at once (as the message box did). The other launcher values are saved when **Play** is pressed (file values, as the GRAPHICS page's ACCEPT does; the monitor, window mode and internal scale only when the player changed them, so a session-only `--internal-scale` is not saved) and are in effect for the session. Quit saves nothing else. If the launcher cannot start (its ImGui context fails; logged), the message box of §11.1 takes over.
+
+### 11.4 New settings keys
+
+Both added the usual way (§1 "Adding a key"): default in `settings.h`, read/write in `settings.cpp`, change notification, a test in `tests/test_settings.cpp`, a row in the key table. Older files stay valid (missing key = default), so no `version` bump.
+
+| Key | Values | Default |
+|---|---|---|
+| `launcher.show_at_startup` | `true`, `false` | `true` |
+| `presentation.monitor` | display name as SDL reports it, or empty for the primary display | empty |
+
+**`presentation.monitor` and the start-display defaults (proposed: the defaults follow the chosen monitor).** The defaults of §1 come from the primary display today (`QueryDisplay(SDL_GetPrimaryDisplay())`), read before `settings.json`. With the launcher, the port reads `presentation.monitor` first, opens the window on that monitor and computes the defaults (internal scale, frame cap, SCREEN RATIO default) from it. When the key is empty, or names a monitor that is not connected, the primary display is used and the log says so (`display: '<name>' not connected, using the primary display`); the key keeps its value, so the monitor is used again once it is reconnected. Players who never pick a monitor see no change. Validation runs ignore the key (primary display, as today). Choosing another monitor in the launcher does not recompute values already in `settings.json`; the GRAPHICS page's DEFAULT button uses the chosen monitor.
+
+### 11.5 Code
+
+- `src/platform/launcher.{h,cpp}`: `DecideLauncher` (the §11.3 table), `ShiftKeyHeld` (Windows: `GetAsyncKeyState`, as SDL knows the keyboard only from window events), `RunLauncher` (the window; the quick check and the SHA-1 run on its own worker thread, cancellable; returns Play with the checked `IsoImage`, or Quit). No game logic.
+- `src/main.cpp`: `PrepareDisc` split into `CheckDisc` (the checks with the percentage in the window title, used when the launcher is not shown) and `LoadDisc` (the executable into guest memory); the startup loop picks the launcher or the message box with `DecideLauncher`. `presentation.monitor` is read with `ReadMonitorSetting` before the defaults are computed; `Window::Create` opens the window on that monitor.
+- `src/platform/window.{h,cpp}`: `ListDisplays`, `FindDisplay`, `PrimaryDisplay`, `Window::MoveToDisplay`, `Window::Display`.
+- ImGui context: the launcher's own, created and destroyed around it, before the render thread starts (ADR-002 "Serialised cases"), so ImGui's single-thread rule holds and the debug overlay and the frame-rate overlay (§7, §8) keep their context and their rule "no context unless enabled". Same square style as §8.2, opaque, 17 px font, UI scale from the window height.
+- Dependency: Dear ImGui, already fetched and linked into every build (§8.3); its scope in `../decisions/dependencies.md` and `THIRD_PARTY_NOTICES.md` is now "debug overlay and launcher". No new dependency.
+- Tests: `tests/test_launcher.cpp` (the §11.3 table), `tests/test_settings.cpp` (the two keys, `ReadMonitorSetting`).
+- Look: the window sits centred on a plain dark background (the renderer's idle test pattern stays hidden); the three display lists are a 3-column table so their labels line up.
+
+### 11.6 Checked (2026-12-04, development build, scratch `--user-data`)
+
+| Case | Result |
+|---|---|
+| Default settings, supported image, no cache | launcher shown; quick check, then the SHA-1 computed in 14 s with the progress bar; "Verified"; closing the window quits (log `launcher: quit`). checked on screen |
+| `show_at_startup` false, supported image (cached) | no launcher; the game boots as before |
+| `show_at_startup` false, missing image | launcher shown with the problem (`shown (disc image check failed)`) |
+| `--iso` with the supported image | no launcher (`off (--iso)`); the game boots |
+| Unit tests | `ctest --preset dev` passes (the §11.3 table, the two keys) |
+
+The rebuilt launcher (dark background, aligned display row) was then tried by hand: Play, Browse, the display lists and the folder buttons work. A validation run is covered by the unit test of the §11.3 table only.

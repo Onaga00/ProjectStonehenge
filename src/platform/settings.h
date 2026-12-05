@@ -56,6 +56,10 @@ struct PresentationSettings {
     // the last two game steps (platform/render/frame_interpolator.h). Presentation only.
     bool frame_interpolation = true;
     TextFilter text_filter = TextFilter::Sharp;
+    // The monitor the window opens on and the defaults follow (docs/port/port-features.md §11.4):
+    // the display name SDL reports, or empty for the primary display. A monitor that is not
+    // connected falls back to the primary display; the value is kept.
+    std::string monitor;
 };
 
 struct PathSettings {
@@ -80,15 +84,22 @@ struct DebugSettings {
     bool fps_overlay = false;                    // frame rate and frame time in the top right corner
 };
 
+// The launcher (docs/port/port-features.md §11): shown at every start, or only when the disc
+// image check fails.
+struct LauncherSettings {
+    bool show_at_startup = true;
+};
+
 struct Settings {
     PresentationSettings presentation;
     PathSettings paths;
     AudioSettings audio;
     InputSettings input;
     DebugSettings debug;
+    LauncherSettings launcher;
 };
 
-enum class SettingsSection { Presentation, Paths, Audio, Input, Debug };
+enum class SettingsSection { Presentation, Paths, Audio, Input, Debug, Launcher };
 
 // Values accepted by the frame cap setting.
 bool IsValidFrameCap(int fps);
@@ -118,6 +129,11 @@ void SetValidationDefaults(bool on);
 // started (main.cpp applies it to a settings file written with the defaults in the same session).
 void SetDefaultsIntegratedGpu(bool on);
 bool DefaultsIntegratedGpu();
+
+// presentation.monitor of `file`, read before the defaults are known (they follow that monitor).
+// Empty when the file is missing, unreadable or the value is absent or not a string; the full load
+// later reports such problems.
+std::string ReadMonitorSetting(const std::filesystem::path& file);
 
 class SettingsStore {
 public:

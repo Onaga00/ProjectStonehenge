@@ -38,7 +38,9 @@ Interpolation is feasible with the node matrices and the camera recorded per ste
 
 ## Pending (User's decision)
 
-None.
+| Feature | Details | Related | Proposed |
+|---|---|---|---|
+| Launcher | a small window before the game starts (Dear ImGui, the debug overlay's library): disc image path with Browse, check status and a real SHA-1 progress bar with Cancel, three display options (monitor, window mode, internal scale; the same values as the GRAPHICS page; the startup defaults follow the chosen monitor), buttons that open the saves folder, `controls.ini` and the last log, Quit / Play. Shown when the disc check fails, and at startup unless the player ticks "Skip this window next time" (`launcher.show_at_startup`). Replaces the "Select ISO... / Quit" message box. Never shown in validation runs or with `--iso`. Runs before the game thread and the guest exist: game state unchanged | `../port/port-features.md` §11 | 2026-12-04 (proposed; built and checked, see §11.6) |
 
 ## Later
 
@@ -61,4 +63,4 @@ None.
 | Item | Note |
 |---|---|
 | Memory card mapping onto `saves\` | PCSX2 interoperability (ADR-005); port 2 reports empty |
-| On-screen messages from the port (ISO check failure, save path) outside game rendering | needed for errors |
+| On-screen messages from the port (ISO check failure, save path) outside game rendering | needed for errors; the launcher (Pending) would replace the ISO check message except in validation runs and with `--iso` |

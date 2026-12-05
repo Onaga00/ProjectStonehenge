@@ -38,6 +38,7 @@
 #include "platform/input_log.h"
 #include "platform/p2m2_reader.h"
 #include "platform/iso_image.h"
+#include "platform/launcher.h"
 #include "platform/log.h"
 #include "platform/paths.h"
 #include "platform/png_writer.h"
@@ -238,74 +239,66 @@ int PlayGsDump(const CommandLine& cl, const Paths& paths, render::Renderer& rend
 }
 #endif
 
-// `chosen` receives the path the user picked with "Select ISO..." in the problem message (the
-// caller saves it and calls again); empty when the user quit.
-bool PrepareDisc(const CommandLine& cl, const Paths& paths, const Settings& settings, Window& window,
-                 render::Renderer& renderer, IsoImage& image, LoadedExecutable& exe, bool& unverified,
-                 std::string& chosen) {
+// The disc image checks (docs/platform/executable.md): the quick check, then the SHA-1 on a worker
+// thread while the window keeps responding and shows the progress in its title. Ok when the image
+// passed, or was accepted under --allow-unverified-iso (`unverified`). The launcher runs the same
+// checks itself (platform/launcher.cpp).
+IsoCheck CheckDisc(const CommandLine& cl, const Paths& paths, const std::filesystem::path& iso_path, Window& window,
+                   render::Renderer& renderer, IsoImage& image, bool& unverified) {
     unverified = false;
-    chosen.clear();
-    const std::filesystem::path iso_path = PathFromUtf8(settings.paths.iso);
-    auto fail = [&](const IsoCheck& check) {
-        const MessageText text = DescribeIsoProblem(check, iso_path, paths.settings_file);
-        AC04_LOG_ERROR("iso", "%s", FormatMessageText(text).c_str());
-        const int button = ShowChoiceBox(std::string(kAppTitle) + " - Disc image", text,
-                                         {"Select ISO...", "Quit"}, true, &window);
-        if (button == 0) chosen = ChooseFile(&window, "PlayStation 2 disc image (*.iso)", "iso");
-        return false;
-    };
-
     IsoCheck quick = image.OpenAndQuickCheck(iso_path);
     if (quick.result == IsoCheckResult::WrongImage && cl.allow_unverified_iso) {
         AC04_LOG_WARN("iso", "not the supported image (%s); continuing (--allow-unverified-iso)", quick.detail.c_str());
         unverified = true;
-    } else if (quick.result != IsoCheckResult::Ok) {
-        return fail(quick);
+        return IsoCheck{};
     }
+    if (quick.result != IsoCheckResult::Ok) return quick;
     AC04_LOG_INFO("iso", "image: %s (volume '%s')", PathToUtf8(iso_path).c_str(),
                   image.Iso().Volume().volume_id.c_str());
 
-    if (!unverified) {
-        // Full SHA-1 on a worker thread; the window keeps responding and shows the progress.
-        std::atomic<bool> cancel{false}, done{false};
-        std::atomic<int> percent{0};
-        IsoCheck full;
-        std::thread worker([&] {
-            full = image.FullCheck(paths.user_data / "iso_cache.json", cl.verify_iso,
-                                   [&](double p) { percent = static_cast<int>(p * 100.0); }, cancel);
-            done = true;
-        });
-        int shown = -1;
-        while (!done) {
-            SDL_Event event;
-            while (SDL_PollEvent(&event)) {
-                if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) cancel = true;
-                if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) renderer.OnWindowResized();
-            }
-            if (percent != shown) {
-                shown = percent;
-                window.SetTitle(VersionText() + " - verifying disc image " + std::to_string(shown) + "%");
-            }
-            renderer.DrawFrame();
-            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    std::atomic<bool> cancel{false}, done{false};
+    std::atomic<int> percent{0};
+    IsoCheck full;
+    std::thread worker([&] {
+        full = image.FullCheck(paths.user_data / "iso_cache.json", cl.verify_iso,
+                               [&](double p) { percent = static_cast<int>(p * 100.0); }, cancel);
+        done = true;
+    });
+    int shown = -1;
+    while (!done) {
+        SDL_Event event;
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) cancel = true;
+            if (event.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) renderer.OnWindowResized();
         }
-        worker.join();
-        window.SetTitle(VersionText());
-        if (full.result == IsoCheckResult::Cancelled) {
-            AC04_LOG_INFO("iso", "verification cancelled by the user");
-            return false;
+        if (percent != shown) {
+            shown = percent;
+            window.SetTitle(VersionText() + " - verifying disc image " + std::to_string(shown) + "%");
         }
-        if (full.result == IsoCheckResult::HashMismatch && cl.allow_unverified_iso) {
-            AC04_LOG_WARN("iso", "checksum mismatch (%s); continuing (--allow-unverified-iso)", full.detail.c_str());
-            unverified = true;
-        } else if (full.result != IsoCheckResult::Ok) {
-            return fail(full);
-        } else {
-            AC04_LOG_INFO("iso", "verified: SHA-1 %s (%s)", full.found_sha1.c_str(),
-                          full.from_cache ? "cached result" : "computed now");
-        }
+        renderer.DrawFrame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
     }
+    worker.join();
+    window.SetTitle(VersionText());
+    if (full.result == IsoCheckResult::Cancelled) {
+        AC04_LOG_INFO("iso", "verification cancelled by the user");
+        return full;
+    }
+    if (full.result == IsoCheckResult::HashMismatch && cl.allow_unverified_iso) {
+        AC04_LOG_WARN("iso", "checksum mismatch (%s); continuing (--allow-unverified-iso)", full.detail.c_str());
+        unverified = true;
+        return IsoCheck{};
+    }
+    if (full.result == IsoCheckResult::Ok)
+        AC04_LOG_INFO("iso", "verified: SHA-1 %s (%s)", full.found_sha1.c_str(),
+                      full.from_cache ? "cached result" : "computed now");
+    return full;
+}
 
+// Loads the game program from a checked image into guest memory; shows the error message box when
+// it cannot.
+bool LoadDisc(const CommandLine& cl, const Paths& paths, const std::filesystem::path& iso_path, Window& window,
+              IsoImage& image, LoadedExecutable& exe, bool unverified) {
     std::string error;
     guest::Mem().Reset();
     guest::ResetStack();
@@ -481,16 +474,25 @@ int Run(int argc, char** argv) {
         ShowErrorBox(std::string(kAppTitle) + " - Error", m);
         return 1;
     }
-    // Defaults follow the monitor the port starts on (the primary display, where the window opens):
-    // fullscreen, v-sync, FXAA, the internal scale closest to its height, the SCREEN RATIO default
-    // (settings.h DefaultSettings). Validation runs (development builds: a pad script, an input log,
-    // a PCSX2 recording, --memcard or --no-memcard) keep 1x and no anti-aliasing, so their
-    // screenshots compare with the baselines.
-    const DisplayInfo start_display = QueryDisplay(SDL_GetPrimaryDisplay());
-    SetDefaultsDisplay(start_display);
+    // Defaults follow the monitor the port starts on: fullscreen, v-sync, FXAA, the internal scale
+    // closest to its height, the SCREEN RATIO default (settings.h DefaultSettings). That monitor is
+    // presentation.monitor when it names a connected one (launcher proposal,
+    // docs/port/port-features.md §11.4), otherwise the primary display. Validation runs
+    // (development builds: a pad script, an input log, a PCSX2 recording, --memcard or --no-memcard)
+    // ignore presentation.monitor and keep 1x and no anti-aliasing, so their screenshots compare
+    // with the baselines.
     const bool validation_run = !cl.options.pad_script.empty() || !cl.options.replay_input.empty() ||
                                 !cl.options.replay_p2m2.empty() || !cl.options.memcard_dir.empty() ||
                                 cl.options.no_memcard;
+    std::uint32_t start_display_id = 0;  // 0: the primary display, where the system opens the window
+    if (!validation_run) {
+        const std::string monitor = ReadMonitorSetting(paths.settings_file);
+        start_display_id = FindDisplay(monitor);
+        if (!monitor.empty() && start_display_id == 0)
+            AC04_LOG_WARN("startup", "display: '%s' not connected, using the primary display", monitor.c_str());
+    }
+    const DisplayInfo start_display = QueryDisplay(start_display_id != 0 ? start_display_id : SDL_GetPrimaryDisplay());
+    SetDefaultsDisplay(start_display);
     SetValidationDefaults(validation_run);
     AC04_LOG_INFO("startup", "display: %dx%d, %d Hz (%s); default internal scale %dx%s", start_display.width,
                   start_display.height, start_display.refresh_hz, start_display.Wide() ? "wider than 4:3" : "4:3",
@@ -531,7 +533,7 @@ int Run(int argc, char** argv) {
     AC04_LOG_INFO("startup", "settings in effect:\n%s", settings.ToText().c_str());
 
     Window window;
-    if (!window.Create(VersionText(), settings.Get().presentation, error)) {
+    if (!window.Create(VersionText(), settings.Get().presentation, start_display_id, error)) {
         AC04_LOG_ERROR("startup", "%s", error.c_str());
         MessageText m;
         m.headline = "The game window could not be opened";
@@ -597,24 +599,13 @@ int Run(int argc, char** argv) {
         return rc;
     }
 #endif
-    // Disc image check; a problem message can let the user pick another image, which is saved to
-    // settings.json (file values) and checked again.
+    // Disc image: the launcher (port baseline, docs/port/port-features.md §11) at every start or
+    // only when the check fails; validation runs and --iso keep the message box ("Select ISO..." /
+    // "Quit"). A newly chosen image is saved to settings.json (file values) at once.
     std::unique_ptr<IsoImage> disc;
     LoadedExecutable executable;
     bool unverified_disc = false;
-    for (;;) {
-        disc = std::make_unique<IsoImage>();
-        std::string chosen;
-        if (PrepareDisc(cl.options, paths, settings.Get(), window, renderer, *disc, executable, unverified_disc, chosen))
-            break;
-        if (chosen.empty()) {
-            renderer.Shutdown();
-            window.Destroy();
-            SDL_Quit();
-            log::Close();
-            return 1;
-        }
-        AC04_LOG_INFO("iso", "disc image chosen: %s", chosen.c_str());
+    const auto save_iso_path = [&](const std::string& chosen) {
         Settings next = settings.Get();
         next.paths.iso = chosen;
         settings.Replace(next);
@@ -625,7 +616,96 @@ int Run(int argc, char** argv) {
         file.paths.iso = chosen;
         saved.Replace(file);
         if (!saved.Save(&error)) AC04_LOG_ERROR("settings", "cannot save settings.json: %s", error.c_str());
+    };
+    const auto quit_startup = [&](int rc) {
+        renderer.Shutdown();
+        window.Destroy();
+        SDL_Quit();
+        log::Close();
+        return rc;
+    };
+    LauncherStartup startup;
+    startup.show_at_startup = settings.Get().launcher.show_at_startup;
+    startup.shift_held = ShiftKeyHeld();
+    startup.iso_on_command_line = !cl.options.iso_path.empty();
+    startup.validation_run = validation_run;
+    LauncherWhen launcher_when = DecideLauncher(startup);
+    AC04_LOG_INFO("launcher", "%s",
+                  launcher_when == LauncherWhen::Always      ? (startup.shift_held && !startup.show_at_startup
+                                                                    ? "at startup (Shift held)"
+                                                                    : "at startup")
+                  : launcher_when == LauncherWhen::OnFailure ? "only if the disc image check fails"
+                  : startup.validation_run                   ? "off (validation run)"
+                                                             : "off (--iso)");
+    std::optional<IsoCheck> failed_check;  // OnFailure: the check the launcher shows
+    for (;;) {
+        if (launcher_when == LauncherWhen::Always || failed_check) {
+            LauncherOptions lo;
+            lo.title = VersionText();
+            lo.force_verify = cl.options.verify_iso;
+            lo.allow_unverified = cl.options.allow_unverified_iso;
+            lo.failed_check = failed_check;
+            lo.save_iso_path = save_iso_path;
+            const Settings before = settings.Get();
+            LauncherResult lr = RunLauncher(window, renderer, paths, before, std::move(lo));
+            if (lr.unavailable) {  // logged; the message box takes over
+                launcher_when = LauncherWhen::Never;
+                failed_check.reset();
+                continue;
+            }
+            if (!lr.play) return quit_startup(0);
+            // The launcher's values: in effect now, and saved to settings.json (file values; only
+            // what the player changed, so a session-only --internal-scale is not saved).
+            Settings next = settings.Get();
+            next.paths.iso = lr.values.paths.iso;
+            next.presentation.monitor = lr.values.presentation.monitor;
+            next.presentation.window_mode = lr.values.presentation.window_mode;
+            next.presentation.internal_scale = lr.values.presentation.internal_scale;
+            next.launcher = lr.values.launcher;
+            settings.Replace(next);  // no listeners yet: the renderer and the window take it directly
+            renderer.ApplySettings(next.presentation);
+            window.ApplyMode(next.presentation);
+            {
+                SettingsStore saved;
+                std::vector<std::string> ignored;
+                saved.Load(paths.settings_file, ignored);
+                Settings file = saved.Get();
+                file.paths.iso = next.paths.iso;
+                if (next.presentation.monitor != before.presentation.monitor)
+                    file.presentation.monitor = next.presentation.monitor;
+                if (next.presentation.window_mode != before.presentation.window_mode)
+                    file.presentation.window_mode = next.presentation.window_mode;
+                if (next.presentation.internal_scale != before.presentation.internal_scale)
+                    file.presentation.internal_scale = next.presentation.internal_scale;
+                file.launcher = next.launcher;
+                saved.Replace(file);
+                if (!saved.Save(&error)) AC04_LOG_ERROR("settings", "cannot save settings.json: %s", error.c_str());
+            }
+            // The GRAPHICS page's DEFAULT button follows the monitor the window is on now (§11.4).
+            SetDefaultsDisplay(QueryDisplay(window.Display()));
+            disc = std::move(lr.image);
+            unverified_disc = lr.unverified;
+            break;
+        }
+        disc = std::make_unique<IsoImage>();
+        const std::filesystem::path iso_path = PathFromUtf8(settings.Get().paths.iso);
+        const IsoCheck check = CheckDisc(cl.options, paths, iso_path, window, renderer, *disc, unverified_disc);
+        if (check.result == IsoCheckResult::Ok) break;
+        if (check.result == IsoCheckResult::Cancelled) return quit_startup(1);
+        if (launcher_when == LauncherWhen::OnFailure) {
+            failed_check = check;
+            continue;
+        }
+        const MessageText text = DescribeIsoProblem(check, iso_path, paths.settings_file);
+        AC04_LOG_ERROR("iso", "%s", FormatMessageText(text).c_str());
+        const int button = ShowChoiceBox(std::string(kAppTitle) + " - Disc image", text, {"Select ISO...", "Quit"},
+                                         true, &window);
+        const std::string chosen = button == 0 ? ChooseFile(&window, "PlayStation 2 disc image (*.iso)", "iso") : "";
+        if (chosen.empty()) return quit_startup(1);
+        AC04_LOG_INFO("iso", "disc image chosen: %s", chosen.c_str());
+        save_iso_path(chosen);
     }
+    if (!LoadDisc(cl.options, paths, disc->Path(), window, *disc, executable, unverified_disc)) return quit_startup(1);
 
     AudioOutput audio;
     if (audio.Open(error)) {

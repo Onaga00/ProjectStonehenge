@@ -8,11 +8,23 @@ namespace ac04::platform {
 
 Window::~Window() { Destroy(); }
 
-bool Window::Create(const std::string& title, const PresentationSettings& presentation,
+bool Window::Create(const std::string& title, const PresentationSettings& presentation, std::uint32_t display,
                     std::string& error) {
     const SDL_WindowFlags flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
-    window_ = SDL_CreateWindow(title.c_str(), presentation.window_width, presentation.window_height,
-                               flags);
+    if (display != 0) {
+        // Centred on the chosen monitor; a fullscreen window then fills that monitor.
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetStringProperty(props, SDL_PROP_WINDOW_CREATE_TITLE_STRING, title.c_str());
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_X_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_Y_NUMBER, SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_WIDTH_NUMBER, presentation.window_width);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_HEIGHT_NUMBER, presentation.window_height);
+        SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, flags);
+        window_ = SDL_CreateWindowWithProperties(props);
+        SDL_DestroyProperties(props);
+    } else {
+        window_ = SDL_CreateWindow(title.c_str(), presentation.window_width, presentation.window_height, flags);
+    }
     if (!window_) {
         error = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
         return false;
@@ -67,6 +79,28 @@ void Window::ApplyMode(const PresentationSettings& presentation) {
     }
 }
 
+void Window::MoveToDisplay(std::uint32_t display) {
+    if (!window_ || display == 0 || display == Display()) return;
+    const bool fullscreen = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
+    if (fullscreen) {
+        SDL_SetWindowFullscreen(window_, false);
+        SDL_SyncWindow(window_);
+    }
+    SDL_SetWindowPosition(window_, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
+    SDL_SyncWindow(window_);
+    if (fullscreen) {
+        SDL_SetWindowFullscreenMode(window_, nullptr);
+        SDL_SetWindowFullscreen(window_, true);
+        SDL_SyncWindow(window_);
+    }
+    int w = 0, h = 0;
+    SDL_GetWindowSizeInPixels(window_, &w, &h);
+    const char* name = SDL_GetDisplayName(display);
+    AC04_LOG_INFO("window", "moved to display '%s', %dx%d pixels", name ? name : "?", w, h);
+}
+
+std::uint32_t Window::Display() const { return window_ ? SDL_GetDisplayForWindow(window_) : 0; }
+
 void Window::SetTitle(const std::string& title) {
     if (window_) SDL_SetWindowTitle(window_, title.c_str());
 }
@@ -80,6 +114,27 @@ void Window::WindowedSize(int& width, int& height) const {
     width = height = 0;
     if (window_) SDL_GetWindowSize(window_, &width, &height);
 }
+
+std::vector<DisplayEntry> ListDisplays() {
+    std::vector<DisplayEntry> out;
+    int count = 0;
+    SDL_DisplayID* ids = SDL_GetDisplays(&count);
+    for (int i = 0; ids != nullptr && i < count; ++i) {
+        const char* name = SDL_GetDisplayName(ids[i]);
+        out.push_back({ids[i], name ? name : ""});
+    }
+    SDL_free(ids);
+    return out;
+}
+
+std::uint32_t FindDisplay(const std::string& name) {
+    if (name.empty()) return 0;
+    for (const DisplayEntry& d : ListDisplays())
+        if (d.name == name) return d.id;
+    return 0;
+}
+
+std::uint32_t PrimaryDisplay() { return SDL_GetPrimaryDisplay(); }
 
 void ShowErrorBox(const std::string& title, const MessageText& text, const Window* window) {
     ShowErrorBox(title, FormatMessageText(text), window);

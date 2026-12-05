@@ -1,6 +1,7 @@
 // Main window (SDL3): windowed or borderless (ADR-006 / approved baseline).
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -16,11 +17,18 @@ class Window {
 public:
     ~Window();
 
-    bool Create(const std::string& title, const PresentationSettings& presentation, std::string& error);
+    // Opens the window on `display` (an SDL_DisplayID; 0 = where the system puts it).
+    bool Create(const std::string& title, const PresentationSettings& presentation, std::uint32_t display,
+                std::string& error);
     void Destroy();
 
     void ApplyMode(const PresentationSettings& presentation);
     void SetTitle(const std::string& title);
+    // Moves the window to `display` (an SDL_DisplayID), keeping its mode: a fullscreen window
+    // leaves fullscreen, moves and fills the new display.
+    void MoveToDisplay(std::uint32_t display);
+    // The SDL_DisplayID the window is on (0 when unknown).
+    std::uint32_t Display() const;
 
     // Drawable size in pixels (may differ from the window size on high-DPI screens).
     void PixelSize(int& width, int& height) const;
@@ -35,6 +43,17 @@ private:
     bool applied_ = false;
     int applied_width_ = 0, applied_height_ = 0;
 };
+
+// A connected monitor: its SDL_DisplayID and the name SDL reports (the value of presentation.monitor).
+struct DisplayEntry {
+    std::uint32_t id = 0;
+    std::string name;
+};
+std::vector<DisplayEntry> ListDisplays();
+// The connected monitor named `name` (presentation.monitor), or 0 when `name` is empty or no
+// connected monitor has that name.
+std::uint32_t FindDisplay(const std::string& name);
+std::uint32_t PrimaryDisplay();
 
 // Modal message box with an OK button. `window` may be null. Used for startup errors.
 void ShowErrorBox(const std::string& title, const std::string& text, const Window* window = nullptr);
