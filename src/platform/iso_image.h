@@ -80,7 +80,10 @@ private:
 };
 
 // Message box text for a failed check (headline, explanation, steps, the image and settings paths).
+// `choose_button` is the button that picks another image ("Select ISO..." in the message box,
+// "Browse" in the launcher).
 MessageText DescribeIsoProblem(const IsoCheck& check, const std::filesystem::path& image,
-                               const std::filesystem::path& settings_file);
+                               const std::filesystem::path& settings_file,
+                               const std::string& choose_button = "Select ISO...");
 
 }  // namespace ac04::platform

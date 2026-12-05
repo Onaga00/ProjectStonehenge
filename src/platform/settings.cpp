@@ -180,6 +180,19 @@ InputSettings DefaultInputSettings() {
     return InputSettings{};
 }
 
+std::string ReadMonitorSetting(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) return {};
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const json root = json::parse(ss.str(), nullptr, /*allow_exceptions=*/false, /*ignore_comments=*/true);
+    if (root.is_discarded() || !root.is_object()) return {};
+    const auto p = root.find("presentation");
+    if (p == root.end() || !p->is_object()) return {};
+    const auto m = p->find("monitor");
+    return m != p->end() && m->is_string() ? m->get<std::string>() : std::string();
+}
+
 SettingsStore::SettingsStore() : settings_(DefaultSettings(g_DefaultsDisplay)) {}
 
 SettingsStore::LoadResult SettingsStore::Load(const std::filesystem::path& file, std::vector<std::string>& warnings) {
@@ -210,7 +223,7 @@ bool SettingsStore::LoadFromText(const std::string& text, std::vector<std::strin
     for (const auto& item : root.items()) {
         const std::string& key = item.key();
         if (key != "version" && key != "presentation" && key != "paths" && key != "audio" && key != "input" &&
-            key != "debug")
+            key != "debug" && key != "launcher")
             r.Warn(key + ": unknown key");
     }
     if (auto v = root.find("version"); v != root.end() && !(v->is_number_integer() && *v == kSettingsVersion))
@@ -219,7 +232,7 @@ bool SettingsStore::LoadFromText(const std::string& text, std::vector<std::strin
     if (const json* p = r.Section("presentation", {"filter", "vsync", "frame_cap", "window_mode", "window_width",
                                                    "window_height", "internal_scale", "default_screen_ratio",
                                                    "ultrawide", "ultrawide_4x3_fov", "antialiasing",
-                                                   "frame_interpolation", "text_filter"})) {
+                                                   "frame_interpolation", "text_filter", "monitor"})) {
         r.Enum(p, "presentation", "filter", kFilters, s.presentation.filter);
         r.Bool(p, "presentation", "vsync", s.presentation.vsync);
         int cap = s.presentation.frame_cap;
@@ -236,6 +249,7 @@ bool SettingsStore::LoadFromText(const std::string& text, std::vector<std::strin
         r.Enum(p, "presentation", "antialiasing", kAntiAliasing, s.presentation.antialiasing);
         r.Bool(p, "presentation", "frame_interpolation", s.presentation.frame_interpolation);
         r.Enum(p, "presentation", "text_filter", kTextFilters, s.presentation.text_filter);
+        r.String(p, "presentation", "monitor", s.presentation.monitor);
     }
     if (const json* p = r.Section("paths", {"iso"})) {
         r.String(p, "paths", "iso", s.paths.iso);
@@ -258,6 +272,9 @@ bool SettingsStore::LoadFromText(const std::string& text, std::vector<std::strin
         r.Bool(p, "debug", "fps_overlay", s.debug.fps_overlay);
         r.String(p, "debug", "overlay_toggle", s.debug.overlay_toggle);
         if (s.debug.overlay_toggle.empty()) r.Invalid("debug", "overlay_toggle");
+    }
+    if (const json* p = r.Section("launcher", {"show_at_startup"})) {
+        r.Bool(p, "launcher", "show_at_startup", s.launcher.show_at_startup);
     }
     if (warnings.size() != first_warning) return false;
     settings_ = s;
@@ -289,6 +306,7 @@ std::string SettingsStore::ToText() const {
     p["antialiasing"] = ToString(s.presentation.antialiasing);
     p["frame_interpolation"] = s.presentation.frame_interpolation;
     p["text_filter"] = ToString(s.presentation.text_filter);
+    p["monitor"] = s.presentation.monitor;
     root["paths"]["iso"] = s.paths.iso;
     root["audio"]["on_focus_loss"] = ToString(s.audio.on_focus_loss);
     auto& in = root["input"];
@@ -297,6 +315,7 @@ std::string SettingsStore::ToText() const {
     d["overlay_enabled"] = s.debug.overlay_enabled;
     d["overlay_toggle"] = s.debug.overlay_toggle;
     d["fps_overlay"] = s.debug.fps_overlay;
+    root["launcher"]["show_at_startup"] = s.launcher.show_at_startup;
     return root.dump(2) + "\n";
 }
 
@@ -345,7 +364,7 @@ void SettingsStore::Replace(const Settings& next) {
         a.default_screen_ratio != b.default_screen_ratio || a.ultrawide != b.ultrawide ||
         a.ultrawide_4x3_fov != b.ultrawide_4x3_fov ||
         a.antialiasing != b.antialiasing || a.frame_interpolation != b.frame_interpolation ||
-        a.text_filter != b.text_filter)
+        a.text_filter != b.text_filter || a.monitor != b.monitor)
         Notify(SettingsSection::Presentation);
     if (prev.paths.iso != next.paths.iso) Notify(SettingsSection::Paths);
     if (prev.audio.on_focus_loss != next.audio.on_focus_loss) Notify(SettingsSection::Audio);
@@ -353,6 +372,7 @@ void SettingsStore::Replace(const Settings& next) {
     if (prev.debug.overlay_enabled != next.debug.overlay_enabled ||
         prev.debug.overlay_toggle != next.debug.overlay_toggle || prev.debug.fps_overlay != next.debug.fps_overlay)
         Notify(SettingsSection::Debug);
+    if (prev.launcher.show_at_startup != next.launcher.show_at_startup) Notify(SettingsSection::Launcher);
 }
 
 int SettingsStore::Subscribe(SettingsSection section, Listener listener) {
