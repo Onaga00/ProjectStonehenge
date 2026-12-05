@@ -53,8 +53,17 @@ foreach(f IN LISTS docs EXE)
 endforeach()
 file(COPY "${EXE}" DESTINATION "${appdir}/usr/bin")
 file(COPY ${docs} DESTINATION "${appdir}/usr/share/doc/projectstonehenge")
-file(COPY "${SOURCE_DIR}/cmake/linux/projectstonehenge.desktop" "${SOURCE_DIR}/cmake/linux/projectstonehenge.svg"
-     DESTINATION "${appdir}")
+file(COPY "${SOURCE_DIR}/cmake/linux/projectstonehenge.desktop" DESTINATION "${appdir}")
+# The program icon: the same SVG the Windows .ico is built from (docs/port/port-features.md §12).
+# At the AppDir root for appimagetool (which also makes .DirIcon from it), and in the hicolor theme
+# for desktop integration tools that install the AppImage's icon.
+set(icon "${SOURCE_DIR}/src/platform/win32/icon.svg")
+if(NOT EXISTS "${icon}")
+    message(FATAL_ERROR "PackageAppImage.cmake: missing ${icon}")
+endif()
+file(COPY_FILE "${icon}" "${appdir}/projectstonehenge.svg")
+file(MAKE_DIRECTORY "${appdir}/usr/share/icons/hicolor/scalable/apps")
+file(COPY_FILE "${icon}" "${appdir}/usr/share/icons/hicolor/scalable/apps/projectstonehenge.svg")
 file(WRITE "${appdir}/AppRun"
 "#!/bin/sh
 # Starts the port from inside the AppImage. User data goes to $XDG_DATA_HOME/projectstonehenge.

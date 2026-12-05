@@ -417,7 +417,7 @@ The launcher replaces the message box and the title-bar percentage with one wind
 
 ### 11.2 Layout
 
-One ImGui window filling the port's own window, square style of §8.2, drawn by the renderer's output pass as the debug overlay is (no game image behind it). Top to bottom:
+One ImGui window centred in the port's own window under a drawn header, square style of §8.2, drawn by the renderer's output pass as the debug overlay is (no game image behind it; background and header: §11.5 "Look"). Top to bottom:
 
 | Part | Contents |
 |---|---|
@@ -459,10 +459,10 @@ Both added the usual way (§1 "Adding a key"): default in `settings.h`, read/wri
 - `src/platform/launcher.{h,cpp}`: `DecideLauncher` (the §11.3 table), `ShiftKeyHeld` (Windows: `GetAsyncKeyState`, as SDL knows the keyboard only from window events), `RunLauncher` (the window; the quick check and the SHA-1 run on its own worker thread, cancellable; returns Play with the checked `IsoImage`, or Quit). No game logic.
 - `src/main.cpp`: `PrepareDisc` split into `CheckDisc` (the checks with the percentage in the window title, used when the launcher is not shown) and `LoadDisc` (the executable into guest memory); the startup loop picks the launcher or the message box with `DecideLauncher`. `presentation.monitor` is read with `ReadMonitorSetting` before the defaults are computed; `Window::Create` opens the window on that monitor.
 - `src/platform/window.{h,cpp}`: `ListDisplays`, `FindDisplay`, `PrimaryDisplay`, `Window::MoveToDisplay`, `Window::Display`.
-- ImGui context: the launcher's own, created and destroyed around it, before the render thread starts (ADR-002 "Serialised cases"), so ImGui's single-thread rule holds and the debug overlay and the frame-rate overlay (§7, §8) keep their context and their rule "no context unless enabled". Same square style as §8.2, opaque, 17 px font, UI scale from the window height.
+- ImGui context: the launcher's own, created and destroyed around it, before the render thread starts (ADR-002 "Serialised cases"), so ImGui's single-thread rule holds and the debug overlay and the frame-rate overlay (§7, §8) keep their context and their rule "no context unless enabled". Same square style as §8.2, 17 px font, UI scale from the window height.
 - Dependency: Dear ImGui, already fetched and linked into every build (§8.3); its scope in `../decisions/dependencies.md` and `THIRD_PARTY_NOTICES.md` is now "debug overlay and launcher". No new dependency.
 - Tests: `tests/test_launcher.cpp` (the §11.3 table), `tests/test_settings.cpp` (the two keys, `ReadMonitorSetting`).
-- Look: the window sits centred on a plain dark background (the renderer's idle test pattern stays hidden); the three display lists are a 3-column table so their labels line up.
+- Look ("dusk horizon", proposed 2026-12-05): a background drawn with ImGui shapes over the whole window (a sky gradient down to a warm horizon line at 72 % of the height, dark ground below it, two faint contrails); it also keeps the renderer's idle test pattern hidden. The panel has no title bar and is 94 % opaque; above it a header shows the program icon (§12) left of the app name as a letter-spaced wordmark and the version line (`VersionText` without the name). Header and panel are centred together. Everything scales with the UI scale. The only image is the program icon; nothing from the disc, no new font. The three display lists are a 3-column table so their labels line up.
 
 ### 11.6 Checked (2026-12-04, development build, scratch `--user-data`)
 
@@ -475,3 +475,11 @@ Both added the usual way (§1 "Adding a key"): default in `settings.h`, read/wri
 | Unit tests | `ctest --preset dev` passes (the §11.3 table, the two keys) |
 
 The rebuilt launcher (dark background, aligned display row) was then tried by hand: Play, Browse, the display lists and the folder buttons work. A validation run is covered by the unit test of the §11.3 table only.
+
+## 12. Program icon (proposed 2026-12-05)
+
+- Hand-made artwork (drawn in Inkscape for the project), kept as `src/platform/win32/icon.svg`. Only the viewBox was cropped to a square around the emblem, and the CSS classes were inlined as attributes (MuPDF ignores `<style>`). The shapes and colours are unchanged. Nothing comes from the disc.
+- `src/platform/win32/icon.ico` (16–256 px, 10 sizes) is generated from it by `python tools/make_icon.py` (PyMuPDF + Pillow, a development tool, not a port dependency) and committed, so the build needs no SVG renderer. Run the tool again after changing the SVG.
+- `version.rc.in` adds it as icon resource 1: Explorer, the taskbar and the window's title bar show it (SDL3 takes the window icon from the executable). The Linux AppImage uses `icon.svg` itself (`cmake/PackageAppImage.cmake`).
+- Launcher header (§11.5, proposed 2026-12-05): CMake embeds `icon.ico` into the build as `generated/program_icon.h` (all platforms, regenerated when the file changes). At start the launcher decodes its 48–128 px images (PNG-compressed inside the .ico) with SDL's `SDL_LoadPNG_IO`, copies them into the ImGui font atlas as custom rectangles (the ImGui Vulkan backend uploads them with the font, so the renderer needs no texture of its own), and draws the largest one that fits the height of the name plus version line (up to 12 % taller), at its own pixel size, so it stays sharp. The icon is left of the text, 16 px apart (× UI scale), and the group is centred. If the icon cannot be read, the log gets one warning and the header is drawn without it.
+- Checked 2026-12-05: the icon read back from the built development executable, and the launcher window's title bar showed it. Launcher header in windowed 1280×960 (48 px image) and 1866×1400 (64 px image): sharp, centred on the text block; `ctest --preset dev` passes.

@@ -4,6 +4,7 @@
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_vulkan.h>
+#include <imgui_internal.h>  // ImFontAtlasTextureBlockConvert/QueueUpload (the icon in the atlas)
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -22,11 +23,13 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <system_error>
 #include <thread>
 #include <vector>
 
 #include "platform/log.h"
+#include "program_icon.h"
 #include "platform/paths.h"
 #include "platform/render/renderer.h"
 #include "platform/window.h"
@@ -167,7 +170,11 @@ float UiScale(SDL_Window* window) {
     return std::max(1.0f, std::floor(static_cast<float>(h) / 960.0f * 4.0f) / 4.0f);
 }
 
-// The square look of the debug overlay (port-features.md §8.2), opaque, with a larger font.
+// The panel is drawn slightly see-through over the background.
+constexpr float kPanelAlpha = 0.94f;
+
+// The square look of the debug overlay (port-features.md §8.2), with a larger font; the panel
+// is slightly see-through so the background shows at its edges.
 void ApplyStyle(float scale) {
     ImGui::GetStyle() = ImGuiStyle();
     ImGui::StyleColorsDark();
@@ -181,7 +188,8 @@ void ApplyStyle(float scale) {
     s.TabRounding = 0.0f;
     s.WindowBorderSize = 1.0f;
     s.FrameBorderSize = 1.0f;
-    s.Colors[ImGuiCol_WindowBg].w = 1.0f;
+    s.Colors[ImGuiCol_WindowBg].w = kPanelAlpha;
+    s.Colors[ImGuiCol_PlotHistogram] = ImVec4(0.20f, 0.45f, 0.80f, 1.0f);  // progress bar: the Play button's blue
     s.WindowPadding = ImVec2(20.0f, 18.0f);
     s.FramePadding = ImVec2(10.0f, 6.0f);
     s.ItemSpacing = ImVec2(10.0f, 8.0f);
@@ -197,6 +205,124 @@ const ImVec4 kError(1.0f, 0.45f, 0.40f, 1.0f);
 void SectionLabel(const char* text) {
     ImGui::Spacing();
     ImGui::TextDisabled("%s", text);
+}
+
+// One straight contrail: a thin line that fades in and out along its length.
+void DrawContrail(ImDrawList* dl, ImVec2 a, ImVec2 b, int peak_alpha, float thickness) {
+    constexpr int kSegments = 32;
+    for (int i = 0; i < kSegments; ++i) {
+        const float t0 = static_cast<float>(i) / kSegments, t1 = static_cast<float>(i + 1) / kSegments;
+        const float fade = std::sin(3.14159265f * (t0 + t1) * 0.5f);
+        const int alpha = static_cast<int>(std::lround(peak_alpha * fade));
+        dl->AddLine(ImVec2(a.x + (b.x - a.x) * t0, a.y + (b.y - a.y) * t0),
+                    ImVec2(a.x + (b.x - a.x) * t1, a.y + (b.y - a.y) * t1), IM_COL32(255, 255, 255, alpha), thickness);
+    }
+}
+
+// The "dusk horizon" background over the whole window: a sky gradient down to a warm horizon
+// line, dark ground below it, two faint contrails. Shapes only: no image files, nothing from the
+// disc. It also keeps the renderer's idle picture (the test pattern) hidden until the game draws.
+void DrawBackground(ImDrawList* dl, const ImGuiViewport* vp, float scale) {
+    const float x0 = vp->Pos.x, y0 = vp->Pos.y;
+    const float x1 = x0 + vp->Size.x, y1 = y0 + vp->Size.y;
+    const float w = vp->Size.x, h = vp->Size.y;
+    const float horizon = y0 + std::floor(h * 0.72f);
+
+    struct Stop {
+        float t;  // 0 = top of the window, 1 = the horizon
+        ImU32 col;
+    };
+    const Stop sky[] = {
+        {0.00f, IM_COL32(8, 12, 24, 255)},   {0.55f, IM_COL32(17, 28, 52, 255)}, {0.82f, IM_COL32(36, 44, 72, 255)},
+        {0.94f, IM_COL32(84, 64, 80, 255)},  {1.00f, IM_COL32(150, 94, 72, 255)},
+    };
+    for (size_t i = 0; i + 1 < sizeof(sky) / sizeof(sky[0]); ++i) {
+        const float ya = y0 + (horizon - y0) * sky[i].t;
+        const float yb = y0 + (horizon - y0) * sky[i + 1].t;
+        dl->AddRectFilledMultiColor(ImVec2(x0, ya), ImVec2(x1, yb), sky[i].col, sky[i].col, sky[i + 1].col,
+                                    sky[i + 1].col);
+    }
+    // Ground: a faint warm glow just under the horizon, then near-black.
+    const float glow = std::min(y1, horizon + 40.0f * scale);
+    dl->AddRectFilledMultiColor(ImVec2(x0, horizon), ImVec2(x1, glow), IM_COL32(40, 26, 26, 255),
+                                IM_COL32(40, 26, 26, 255), IM_COL32(10, 11, 15, 255), IM_COL32(10, 11, 15, 255));
+    dl->AddRectFilled(ImVec2(x0, glow), ImVec2(x1, y1), IM_COL32(10, 11, 15, 255));
+    dl->AddLine(ImVec2(x0, horizon), ImVec2(x1, horizon), IM_COL32(214, 142, 88, 255), std::max(1.0f, scale));
+
+    DrawContrail(dl, ImVec2(x0 + w * 0.05f, y0 + h * 0.27f), ImVec2(x0 + w * 0.96f, y0 + h * 0.07f), 40,
+                 1.5f * scale);
+    DrawContrail(dl, ImVec2(x0 + w * 0.12f, y0 + h * 0.38f), ImVec2(x0 + w * 0.90f, y0 + h * 0.19f), 22,
+                 1.0f * scale);
+}
+
+// Width of `text` drawn by DrawSpacedText.
+float SpacedTextWidth(ImFont* font, float size, const char* text, float spacing) {
+    const size_t n = std::strlen(text);
+    if (n == 0) return 0.0f;
+    float total = spacing * static_cast<float>(n - 1);
+    for (size_t i = 0; i < n; ++i) total += font->CalcTextSizeA(size, FLT_MAX, 0.0f, text + i, text + i + 1).x;
+    return total;
+}
+
+// Text with extra space between the letters, centred on `center_x`; ASCII only (the wordmark).
+void DrawSpacedText(ImDrawList* dl, ImFont* font, float size, float center_x, float y, ImU32 col, const char* text,
+                    float spacing) {
+    const size_t n = std::strlen(text);
+    if (n == 0) return;
+    float x = std::floor(center_x - SpacedTextWidth(font, size, text, spacing) * 0.5f);
+    for (size_t i = 0; i < n; ++i) {
+        // A soft dark copy one pixel down keeps the letters clear over the brighter sky.
+        dl->AddText(font, size, ImVec2(x, y + 1.0f), IM_COL32(0, 0, 0, 120), text + i, text + i + 1);
+        dl->AddText(font, size, ImVec2(x, y), col, text + i, text + i + 1);
+        x += font->CalcTextSizeA(size, FLT_MAX, 0.0f, text + i, text + i + 1).x + spacing;
+    }
+}
+
+// One image of the program icon, copied into the ImGui font atlas (so the ImGui Vulkan backend
+// uploads it with the font; no texture of our own).
+struct IconImage {
+    int size = 0;
+    ImFontAtlasRectId rect = ImFontAtlasRectId_Invalid;
+};
+
+// Copies the images of the embedded program icon (icon.ico, docs/port/port-features.md §12) that
+// the header can use into the atlas, smallest first. Each image is drawn at its own size, so it stays
+// crisp; the .ico holds 16-256 px, of which 48 px and up fit the header. Returns nothing if the
+// icon cannot be read (the header is then drawn without it).
+std::vector<IconImage> LoadIconImages(ImFontAtlas* atlas) {
+    std::vector<IconImage> out;
+    const unsigned char* ico = generated::kProgramIconIco;
+    const size_t ico_size = sizeof(generated::kProgramIconIco);
+    auto u16 = [&](size_t o) { return static_cast<uint32_t>(ico[o] | ico[o + 1] << 8); };
+    auto u32 = [&](size_t o) { return u16(o) | u16(o + 2) << 16; };
+    if (ico_size < 6 || u16(0) != 0 || u16(2) != 1) return out;
+    const uint32_t count = u16(4);
+    for (uint32_t i = 0; i < count && 6 + 16 * (i + 1) <= ico_size; ++i) {
+        const size_t e = 6 + 16 * i;
+        const int size = ico[e] == 0 ? 256 : ico[e];
+        const uint32_t bytes = u32(e + 8), offset = u32(e + 12);
+        if (size < 48 || size > 128 || offset > ico_size || bytes > ico_size - offset) continue;
+        SDL_IOStream* io = SDL_IOFromConstMem(ico + offset, bytes);
+        SDL_Surface* png = io ? SDL_LoadPNG_IO(io, true) : nullptr;
+        SDL_Surface* rgba = png ? SDL_ConvertSurface(png, SDL_PIXELFORMAT_RGBA32) : nullptr;
+        SDL_DestroySurface(png);
+        if (rgba && rgba->w == size && rgba->h == size) {
+            ImFontAtlasRect r;
+            const ImFontAtlasRectId id = atlas->AddCustomRect(size, size, &r);
+            ImTextureData* tex = atlas->TexData;
+            if (id != ImFontAtlasRectId_Invalid && tex->Format == ImTextureFormat_RGBA32) {
+                ImFontAtlasTextureBlockConvert(static_cast<const unsigned char*>(rgba->pixels), ImTextureFormat_RGBA32,
+                                               rgba->pitch, static_cast<unsigned char*>(tex->GetPixelsAt(r.x, r.y)),
+                                               tex->Format, tex->GetPitch(), size, size);
+                ImFontAtlasTextureBlockQueueUpload(atlas, tex, r.x, r.y, size, size);
+                out.push_back({size, id});
+            }
+        }
+        SDL_DestroySurface(rgba);
+    }
+    std::sort(out.begin(), out.end(), [](const IconImage& a, const IconImage& b) { return a.size < b.size; });
+    if (out.empty()) log::Write(log::Level::Warning, "launcher", "program icon not loaded (%s)", SDL_GetError());
+    return out;
 }
 
 class Launcher {
@@ -227,6 +353,7 @@ private:
 
     DiscCheck check_;
     std::vector<DisplayEntry> displays_;
+    std::vector<IconImage> icon_;  // the program icon in the atlas, smallest first
     bool imgui_ = false;
     void* last_render_pass_ = nullptr;
     float scale_ = 1.0f;
@@ -243,6 +370,7 @@ bool Launcher::InitImGui(std::string& error) {
     io.IniFilename = nullptr;  // nothing written next to the executable or the working directory
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
     io.Fonts->AddFontDefaultVector();  // scalable, stays sharp at the UI scale
+    icon_ = LoadIconImages(io.Fonts);
     scale_ = UiScale(window_.Handle());
     ApplyStyle(scale_);
     if (!ImGui_ImplSDL3_InitForVulkan(window_.Handle())) {
@@ -503,22 +631,68 @@ void Launcher::BuildFrame() {
     ImGui::NewFrame();
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    // A plain background over the whole window: the renderer's idle picture (the test pattern)
-    // stays hidden until the game draws.
-    ImGui::GetBackgroundDrawList()->AddRectFilled(vp->Pos, ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y),
-                                                  IM_COL32(14, 16, 20, 255));
+    ImDrawList* bg = ImGui::GetBackgroundDrawList();
+    DrawBackground(bg, vp, scale_);
+
+    // Header above the panel (replaces the window's title bar): the app name as a wordmark, the
+    // version line under it. `options_.title` is "<name> <version> (<commit>, <kind> build)".
+    const std::string& title = options_.title;
+    const size_t space = title.find(' ');
+    const std::string wordmark = title.substr(0, space);
+    const std::string version = space == std::string::npos ? std::string() : title.substr(space + 1);
+    ImFont* font = ImGui::GetFont();
+    const float mark_size = 30.0f * scale_;
+    const float version_size = 15.0f * scale_;
+    const float header_gap = 6.0f * scale_;
+    const float header_h = mark_size + header_gap + version_size + 18.0f * scale_;
+
+    // The header and the panel are centred together.
     const float width = std::min(vp->WorkSize.x - 24.0f * scale_, 680.0f * scale_);
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
-                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, vp->WorkSize.y - 24.0f * scale_));
-    ImGui::Begin(options_.title.c_str(), nullptr,
-                 ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse |
-                     ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+    const float center_x = vp->WorkPos.x + vp->WorkSize.x * 0.5f;
+    ImGui::SetNextWindowPos(ImVec2(center_x, vp->WorkPos.y + (vp->WorkSize.y + header_h) * 0.5f), ImGuiCond_Always,
+                            ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f),
+                                        ImVec2(width, std::max(0.0f, vp->WorkSize.y - 24.0f * scale_ - header_h)));
+    ImGui::Begin((title + "###launcher").c_str(), nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize |
+                     ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize |
+                     ImGuiWindowFlags_NoSavedSettings);
+    const float panel_top = ImGui::GetWindowPos().y;
     DrawDisc();
     DrawDisplay();
     DrawFolders();
     DrawButtons();
     ImGui::End();
+
+    const float mark_y = std::max(vp->WorkPos.y + 4.0f * scale_, panel_top - header_h);
+    const float mark_spacing = 0.12f * mark_size;
+    const ImVec2 vs = font->CalcTextSizeA(version_size, FLT_MAX, 0.0f, version.c_str());
+    const float text_w = std::max(SpacedTextWidth(font, mark_size, wordmark.c_str(), mark_spacing), vs.x);
+    const float text_h = mark_size + header_gap + version_size;
+
+    // The program icon left of the name, as tall as the name and version line together: the largest
+    // image that fits (with 12 % to spare), drawn at its own size on whole pixels.
+    const IconImage* icon = nullptr;
+    for (const IconImage& im : icon_)
+        if (static_cast<float>(im.size) <= text_h * 1.12f || !icon) icon = &im;
+    ImFontAtlasRect icon_rect;
+    if (icon && !ImGui::GetIO().Fonts->GetCustomRect(icon->rect, &icon_rect)) icon = nullptr;
+    const float icon_px = icon ? static_cast<float>(icon->size) : 0.0f;
+    const float icon_gap = icon ? 16.0f * scale_ : 0.0f;
+
+    // Icon and text are centred together; the name and version line stay centred on each other.
+    const float group_left = std::floor(center_x - (icon_px + icon_gap + text_w) * 0.5f);
+    const float text_center = group_left + icon_px + icon_gap + text_w * 0.5f;
+    if (icon) {
+        const ImVec2 p0(group_left, std::floor(mark_y + (text_h - icon_px) * 0.5f));
+        bg->AddImage(ImGui::GetIO().Fonts->TexRef, p0, ImVec2(p0.x + icon_px, p0.y + icon_px), icon_rect.uv0,
+                     icon_rect.uv1);
+    }
+    DrawSpacedText(bg, font, mark_size, text_center, mark_y, IM_COL32(232, 238, 246, 255), wordmark.c_str(),
+                   mark_spacing);
+    if (!version.empty())
+        bg->AddText(font, version_size, ImVec2(std::floor(text_center - vs.x * 0.5f), mark_y + mark_size + header_gap),
+                    IM_COL32(150, 162, 180, 255), version.c_str());
 
     // Escape quits, unless a combo box is open (Escape closes it).
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
